@@ -14,6 +14,9 @@ substitutions:
   # Boost beim Vorheizen: Mischer voll auf (Power-Pfad), bis der Raum Ziel minus diesen Wert erreicht; der Nachlauf
   # bringt ihn dann aufs Ziel (Aufheiztest 20.-23.11.2026: Nachlauf 0,3-0,5 K)
   HZG_BOOST_NACHLAUF: "0.3"
+  # Boost bei Rückstand (Modus Heizen): Raum mindestens so viel K unter dem Raum-Soll (z. B. nach Urlaub, langem Lüften).
+  # Ende wie beim Vorheizen bei Soll - HZG_BOOST_NACHLAUF; erneut erst, nachdem der Raum das Soll einmal erreicht hat
+  HZG_BOOST_RUECKSTAND: "1.5"
   # HZG Zeitplan: höchstens so viele Schaltpunkte in input_text.hzg_zeiten / hzg_temperaturen.
   # Schaltzeiten als HH:MM oder relativ zur Sonne: SA = Sonnenaufgang, SU = Sonnenuntergang, mit Versatz in Minuten
   # (z. B. "SA-20", "SU+30", "SU"); Versatz höchstens +-240 min. Die Reihenfolge in der Liste ist frei,
@@ -420,6 +423,15 @@ globals:
     restore_value: false
     initial_value: 'false'
   - id: hzg_boost_fertig
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+  # Boost bei Rückstand: läuft gerade bzw. ist gesperrt, bis der Raum das Soll einmal erreicht hat (gegen Pendeln)
+  - id: hzg_rueck_boost
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+  - id: hzg_rueck_gesperrt
     type: bool
     restore_value: false
     initial_value: 'false'
@@ -1288,6 +1300,10 @@ script:
           if (plan_ok) id(hzg_plan_neu) = false;
           id(hzg_party_prev) = party || vorlaufbetrieb;
           float wunsch = id(hzg_wunschtemp).state;
+          // Klemmung, weil die Number für den Vorlaufbetrieb bis HZG_WUNSCH_MAX reicht (Vertipper wirkt hier höchstens als HZG_TEMP_MAX)
+          float soll_raum = max(FROST_MIN, min((float) ${HZG_TEMP_MAX}, wunsch));
+          // Boost nur, wenn mindestens ein Ventil offen ist (sonst kommt die Wärme nicht an, z. B. Urlaub mit Thermostaten auf Frostschutz)
+          bool ventile_offen = id(ventil_offen).state;
 
           // Interner Zustand
           int modus;
@@ -1298,16 +1314,34 @@ script:
           else if (!sensor_ok || !id(hzg_geladen))   modus = ${ST_FALLBACK};
           else if (party)                            modus = ${ST_PARTY};
           else if (aufheizen) {
-            // Boost: Mischer voll auf, bis der Raum Ziel - HZG_BOOST_NACHLAUF erreicht; danach normales Aufheizen (einmal je Vorheizen)
+            // Boost beim Vorheizen: Mischer voll auf, bis der Raum Ziel - HZG_BOOST_NACHLAUF erreicht; danach normales Aufheizen
+            // (einmal je Vorheizen). Bei geschlossenen Ventilen nur Aufheizen, der Boost bleibt offen für später
             float ziel = id(hzg_plan_temp)[id(hzg_aufheiz_ziel)];
-            if (!id(hzg_boost_fertig) && id(hzg_raum_f) < ziel - ${HZG_BOOST_NACHLAUF}) modus = ${ST_BOOST};
-            else { id(hzg_boost_fertig) = true; modus = ${ST_AUFHEIZEN}; }
+            if (id(hzg_boost_fertig) || id(hzg_raum_f) >= ziel - ${HZG_BOOST_NACHLAUF}) {
+              id(hzg_boost_fertig) = true;
+              modus = ${ST_AUFHEIZEN};
+            } else {
+              modus = ventile_offen ? ${ST_BOOST} : ${ST_AUFHEIZEN};
+            }
           }
           else if (tiefster)                         modus = ${ST_ABSENKEN};
           else                                       modus = ${ST_HEIZEN};
 
-          // Klemmung, weil die Number für den Vorlaufbetrieb bis HZG_WUNSCH_MAX reicht (Vertipper wirkt hier höchstens als HZG_TEMP_MAX)
-          float soll_raum = max(FROST_MIN, min((float) ${HZG_TEMP_MAX}, wunsch));
+          // Boost bei Rückstand (nur im Heizen): Eintritt ab HZG_BOOST_RUECKSTAND unter dem Raum-Soll, Ende bei Soll - HZG_BOOST_NACHLAUF,
+          // danach gesperrt, bis der Raum das Soll erreicht. Außerhalb des Heizens endet er sofort, die Sperre bleibt bis zum Erreichen
+          float rueckstand = soll_raum - id(hzg_raum_f);
+          if (rueckstand <= 0.0f) id(hzg_rueck_gesperrt) = false;
+          if (modus != ${ST_HEIZEN}) {
+            id(hzg_rueck_boost) = false;
+          } else if (id(hzg_rueck_boost) && rueckstand <= ${HZG_BOOST_NACHLAUF}) {
+            id(hzg_rueck_boost) = false;
+            id(hzg_rueck_gesperrt) = true;
+            ESP_LOGI("hzg", "Boost bei Rückstand beendet: Raum %.2f °C, Soll %.1f °C", id(hzg_raum_f), soll_raum);
+          } else if (!id(hzg_rueck_boost) && !id(hzg_rueck_gesperrt) && rueckstand >= ${HZG_BOOST_RUECKSTAND}) {
+            id(hzg_rueck_boost) = true;
+            ESP_LOGI("hzg", "Boost bei Rückstand: Raum %.2f °C, %.2f K unter Soll %.1f °C", id(hzg_raum_f), rueckstand, soll_raum);
+          }
+          if (id(hzg_rueck_boost) && ventile_offen) modus = ${ST_BOOST};
 
           // Aufheizzeit nachführen: am Schaltpunkt mit Anstieg die beim Vorheizen gemessene Heizrate (min/K) einlernen.
           // Nur wenn tatsächlich vorgeheizt wurde (ohne Vorheizen sagt der Raumfehler nichts über die Heizrate)
@@ -1416,7 +1450,7 @@ script:
       - lambda: |-
           // Prioritätscodes (Sensor "Mischer Letzte Priorität", CSV-Spalte prioritaet), Prüfreihenfolge von oben nach unten:
           //   100/99 Boot bzw. Manuell, 97 Sensorfehler, 94/92 Außentemperatur/Heizkurve fehlt,
-          //   85 Power/Boost (Mischer auf; darin 60 Vorlauf-Max, 50 Kessel-Schutz), 70 Heizgrenze, 80 alle Ventile zu,
+          //   85 Power/Boost (Mischer auf; darin 60 Vorlauf-Max, 50 Kessel-Schutz), 70 Heizgrenze, 80 alle Ventile zu (Startposition),
           //   60 Vorlauf-Max, 50 Kessel-Schutz, 65 Soll-VL unter RL (zu), 66 fährt auf die Startposition,
           //   55 Kessel kalt (halten), 0 Totband/unter Mindestschritt, +1/-1 Mischer auf/zu gestellt
 
@@ -1429,7 +1463,6 @@ script:
           const int   ANFAHR_ZYKLEN   = 12;     // höchstens so viele Zyklen (3 min) auf das Erreichen der Startposition warten
           const float SCHRITT_MAX     = 2.0f;   // % Positionsschritt je Zyklus höchstens
           const float POWER_VLMAX_HYST = 5.0f;  // K Hysterese Vorlauf-Max im Powerbetrieb (gegen Pendeln ZU/100 %)
-          const float P80_ZL_UEBER    = 15.0f;  // K Zulauf über Soll-VL, ab der bei geschlossenen Ventilen vorgestellt wird
           const float P65_EIN         = 2.0f;   // K Soll-VL unter RL für den Eintritt
           const float P65_FREI_ANSTIEG = 1.0f;  // K Anstieg des Soll-VL über seinen Tiefstwert für die Freigabe ...
           const float P65_FREI_RL     = 1.0f;   // ... wenn er dann höchstens so weit unter dem RL liegt
@@ -1646,11 +1679,11 @@ script:
           if (!id(ventil_offen).state) {
             id(letzte_prioritaet) = 80;
             id(hzg_anfahr_zyklen) = 0;
-            // bei heißem Zulauf den Mischer auf die Startposition vorstellen, damit der Anlauf nicht überschwingt,
-            // nicht bei aktivem P65 (der Mischer würde nach dem Öffnen der Ventile sofort wieder zugefahren)
-            // Sonst Mischer beim Eintritt anhalten, Position halten
-            if (zl - soll_vl > P80_ZL_UEBER && !id(hzg_vl_unerreichbar)) {
-              if (fahre_start()) ESP_LOGI("regelung", "P80: Alle Ventile zu, heißer Zulauf -> Mischer auf Startposition");
+            // Mischer auf die Startposition: definierte Stellung, damit der Anlauf nicht überschwingt und der Frostschutz
+            // der Thermostate auch wirkt, wenn HA/Zigbee/ESP ausfallen (der Mischer bleibt dann stehen, wo er ist).
+            // Nicht bei aktivem P65 (der Mischer würde nach dem Öffnen der Ventile sofort wieder zugefahren), dann anhalten
+            if (!id(hzg_vl_unerreichbar)) {
+              if (fahre_start()) ESP_LOGI("regelung", "P80: Alle Ventile zu -> Mischer auf Startposition");
             } else if (prio_alt != 80) {
               ESP_LOGI("regelung", "P80: Alle Ventile zu -> Regelung pausiert");
               id(ha_mischer_stop).execute();
