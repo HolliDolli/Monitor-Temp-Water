@@ -46,6 +46,13 @@ substitutions:
   DALLAS_ANZAHL: "4"
   # Ringpuffer Vorlauf: 12 Werte à 15 s = 3 min
   VL_PUFFER: "12"
+  # Brennererkennung aus dem Zulauf (Kessel hat kein Brennersignal). Zulauf-Puffer 9 Werte = 2 min bei 15 s.
+  # Kandidat ab BRENNER_ANSTIEG in 2 min, bestätigt als "an" ab BRENNER_BESTAETIGUNG Anstieg seit Kandidatbeginn
+  # (filtert kurze Anstiege durch Mischeröffnen, ca. 1-2 K), aus bei <= BRENNER_AUS in 2 min. Ausgewertet 06.12.2026.
+  ZL_PUFFER: "9"
+  BRENNER_ANSTIEG: "0.8"
+  BRENNER_BESTAETIGUNG: "3.0"
+  BRENNER_AUS: "0.1"
   # Mischer-Aktor: Entität in HA, muss ein Cover mit Position sein (set_cover_position, close_cover, stop_cover, Attribut current_position).
   # Beim Tausch des Aktors nur hier ändern (HA-Automationen und Dashboards, die den Aktor direkt ansprechen, getrennt nachziehen)
   mischer_entity: cover.rollaktor1
@@ -177,14 +184,44 @@ globals:
     type: bool
     restore_value: false
     initial_value: 'false'
-  - id: zl_prev1
+  # Zulauf-Historie (Ringpuffer, 15-s-Takt) für Zulauf-Trend und Brennererkennung
+  - id: zl_hist
+    type: float[${ZL_PUFFER}]
+    restore_value: false
+  - id: zl_idx
+    type: int
+    restore_value: false
+    initial_value: '0'
+  - id: zl_gefuellt
+    type: int
+    restore_value: false
+    initial_value: '0'
+  # Brennererkennung
+  - id: brenner_kandidat
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+  - id: brenner_zl_start
     type: float
     restore_value: false
     initial_value: '0.0'
-  - id: zl_prev2
+  - id: brenner_an
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+  # Tagesmittel Außentemperatur nur in Heizphasen (nicht Absenken, nicht Manuell), Reset um Mitternacht, nur RAM
+  - id: at_summe
     type: float
     restore_value: false
     initial_value: '0.0'
+  - id: at_anzahl
+    type: int
+    restore_value: false
+    initial_value: '0'
+  - id: at_tag
+    type: int
+    restore_value: false
+    initial_value: '-1'
   # Zielposition des Mischers als Float in %
   - id: pos_ziel
     type: float
@@ -753,6 +790,13 @@ binary_sensor:
     id: hzg_fenster
     entity_id: binary_sensor.hmip_swdo_0000dbe9a0a37d_state
 
+  # Brenner läuft, erkannt aus dem Zulaufanstieg (siehe BRENNER_* unter substitutions)
+  - platform: template
+    name: "HZG_Brenner_an"
+    id: hzg_brenner_an_bs
+    device_class: heat
+    lambda: return id(brenner_an);
+
   # HZG Lernen freigegeben
   - platform: template
     name: "HZG_Lernen_aktiv"
@@ -930,8 +974,12 @@ sensor:
     update_interval: never
     state_class: measurement
     lambda: |-
-      if (id(zl_prev2) == 0.0f) return NAN;
-      return (id(zulauf).state - id(zl_prev2)) * 2.0f;  // °C/min bei 30s Fenster
+      // Differenz zum Wert vor 30 s (2 Zyklen) * 2 = °C/min
+      if (id(zl_gefuellt) < 3) return NAN;
+      int n = ${ZL_PUFFER};
+      float neu = id(zl_hist)[(id(zl_idx) + n - 1) % n];
+      float alt = id(zl_hist)[(id(zl_idx) + n - 3) % n];
+      return (neu - alt) * 2.0f;
 
   
   # HZG Sensoren der Raumregelung
@@ -943,6 +991,19 @@ sensor:
     state_class: measurement
     device_class: temperature
     lambda: return id(hzg_soll_raum);
+
+  # Tagesmittel der (geglätteten) Außentemperatur, nur in Heizphasen; für das Tageslog um 23:55
+  - platform: template
+    name: "HZG_Aussentemp_Mittel"
+    id: hzg_aussentemp_mittel_s
+    unit_of_measurement: "°C"
+    update_interval: never
+    state_class: measurement
+    device_class: temperature
+    accuracy_decimals: 1
+    lambda: |-
+      if (id(at_anzahl) == 0) return NAN;
+      return id(at_summe) / id(at_anzahl);
 
   - platform: template
     name: "HZG_Raumfehler"
@@ -1037,9 +1098,53 @@ script:
           id(vl_idx) = (idx + 1) % ${VL_PUFFER};
           if (id(puffer_gefuellt) < ${VL_PUFFER})
             id(puffer_gefuellt) = id(puffer_gefuellt) + 1;
-          // Zulauf-Historie schieben
-          id(zl_prev2) = id(zl_prev1);
-          id(zl_prev1) = id(zulauf).state;
+
+          // Zulauf-Historie (Ringpuffer) und Brennererkennung
+          float zl = id(zulauf).state;
+          if (!isnan(zl)) {
+            int zi = id(zl_idx);
+            id(zl_hist)[zi] = zl;
+            id(zl_idx) = (zi + 1) % ${ZL_PUFFER};
+            if (id(zl_gefuellt) < ${ZL_PUFFER}) id(zl_gefuellt) = id(zl_gefuellt) + 1;
+            if (id(zl_gefuellt) >= ${ZL_PUFFER}) {
+              // nach dem Schreiben zeigt zl_idx auf den ältesten Wert (2 min alt)
+              float zl_alt = id(zl_hist)[id(zl_idx)];
+              float anstieg = zl - zl_alt;
+              if (id(brenner_an)) {
+                if (anstieg <= ${BRENNER_AUS}) {
+                  id(brenner_an) = false;
+                  ESP_LOGI("brenner", "Brenner aus (ZL %.1f)", zl);
+                }
+              } else if (id(brenner_kandidat)) {
+                if (zl - id(brenner_zl_start) >= ${BRENNER_BESTAETIGUNG}) {
+                  id(brenner_an) = true;
+                  id(brenner_kandidat) = false;
+                  ESP_LOGI("brenner", "Brenner an (ZL %.1f, Start %.1f)", zl, id(brenner_zl_start));
+                } else if (anstieg <= ${BRENNER_AUS}) {
+                  id(brenner_kandidat) = false;
+                }
+              } else if (anstieg >= ${BRENNER_ANSTIEG}) {
+                id(brenner_kandidat) = true;
+                id(brenner_zl_start) = zl_alt;
+              }
+            }
+          }
+
+          // Tagesmittel Außentemperatur in Heizphasen (Modus aus dem letzten Zyklus), Reset bei Tageswechsel
+          auto jetzt = id(ha_time).now();
+          if (jetzt.is_valid()) {
+            if (jetzt.day_of_year != id(at_tag)) {
+              id(at_tag) = jetzt.day_of_year;
+              id(at_summe) = 0.0f;
+              id(at_anzahl) = 0;
+            }
+            int m = id(hzg_modus_nr);
+            float at = id(aussentemp).state;
+            if (!isnan(at) && m != ${ST_ABSENKEN} && m != ${ST_MANUELL}) {
+              id(at_summe) += at;
+              id(at_anzahl) += 1;
+            }
+          }
 
 
   # HZG Zeitplan prüfen und übernehmen. Ausgewertet wird erst, wenn beide Listen 2 min unverändert sind
@@ -1827,6 +1932,7 @@ interval:
       - component.update: mischer_position
       # HZG Sensoren aktualisieren
       - component.update: hzg_soll_raum_s
+      - component.update: hzg_aussentemp_mittel_s
       - component.update: hzg_raumfehler_s
       - component.update: hzg_korrektur_s
       - component.update: hzg_soll_vl_s
@@ -1843,7 +1949,7 @@ interval:
             mischer_pos: !lambda "return id(mischer_pos);"
             prioritaet: !lambda "return id(letzte_prioritaet);"
             vl_rl_diff: !lambda "return id(vorlauf).state - id(ruecklauf).state;"
-            zl_trend: !lambda "return (id(zl_prev2) > 0.0f) ? (id(zulauf).state - id(zl_prev2)) * 2.0f : 0.0f;"
+            zl_trend: !lambda "return isnan(id(zl_trend_sensor).state) ? 0.0f : id(zl_trend_sensor).state;"
             aussentemp: !lambda "return id(aussentemp).state;"
             # zusätzliche Logwerte (in der CSV-Automation hinten anhängen)
             pos_ist: !lambda "return isnan(id(mischer_aktor_position_ist).state) ? -1.0f : id(mischer_aktor_position_ist).state;"
