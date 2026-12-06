@@ -222,6 +222,15 @@ globals:
     type: int
     restore_value: false
     initial_value: '-1'
+  # Überlaufeimer: letzter gültiger Ultraschall-Abstand (cm) und Zeitpunkt, für die Hochrechnung bei Sensorausfall, nur RAM
+  - id: eimer_letzt_cm
+    type: float
+    restore_value: false
+    initial_value: 'NAN'
+  - id: eimer_letzt_ms
+    type: uint32_t
+    restore_value: false
+    initial_value: '0'
   # Zielposition des Mischers als Float in %
   - id: pos_ziel
     type: float
@@ -478,6 +487,20 @@ globals:
     restore_value: false
     initial_value: 'false'
 number:
+
+  # Füllrate des Überlaufeimers für die Hochrechnung bei Sensorausfall (Abstandsabnahme in cm pro Tag).
+  # Start 06.12.2026 mit 1,5 cm/Tag (gemessen 26.11.-06.12.: Mittel 0,7, zuletzt 1,3 cm/Tag; bewusst etwas hoch = eher zu früh voll)
+  - platform: template
+    name: "HZG_Eimer_Fuellrate"
+    id: hzg_eimer_fuellrate
+    min_value: 0.0
+    max_value: 10.0
+    step: 0.1
+    initial_value: 1.5
+    optimistic: true
+    restore_value: true
+    mode: box
+    unit_of_measurement: "cm/d"
 
   - platform: template
     name: "Heizung Neigung N"
@@ -790,6 +813,15 @@ binary_sensor:
     id: hzg_fenster
     entity_id: binary_sensor.hmip_swdo_0000dbe9a0a37d_state
 
+  # Überlaufeimer: länger als 5 min keine gültige Ultraschall-Messung (einzelne Timeouts ca. 1 min sind normal)
+  - platform: template
+    name: "HZG_Eimer_Sensorproblem"
+    id: hzg_eimer_sensorproblem
+    device_class: problem
+    lambda: |-
+      if (id(eimer_letzt_ms) == 0) return millis() > 300000;
+      return (millis() - id(eimer_letzt_ms)) > 300000;
+
   # Brenner läuft, erkannt aus dem Zulaufanstieg (siehe BRENNER_* unter substitutions)
   - platform: template
     name: "HZG_Brenner_an"
@@ -858,6 +890,30 @@ sensor:
           window_size: 5
           send_every: 1
       - delta: 0.005
+    # Rohwert jeder Messung (auch unveränderte, die der delta-Filter nicht weitergibt); NaN = kein Echo (Timeout)
+    on_raw_value:
+      - lambda: |-
+          if (!isnan(x)) {
+            id(eimer_letzt_cm) = x * 100.0f;   // Sensor liefert m
+            id(eimer_letzt_ms) = millis();
+          }
+      - component.update: hzg_eimer_abstand_geschaetzt
+
+  # Überlaufeimer: Abstand gemessen bzw. bei Sensorausfall hochgerechnet (letzter gültiger Wert - Füllrate x Zeit), in cm
+  - platform: template
+    name: "HZG_Eimer_Abstand_geschaetzt"
+    id: hzg_eimer_abstand_geschaetzt
+    unit_of_measurement: "cm"
+    device_class: distance
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: 60s
+    lambda: |-
+      if (isnan(id(eimer_letzt_cm))) return NAN;
+      float tage = (millis() - id(eimer_letzt_ms)) / 86400000.0f;
+      return max(0.0f, id(eimer_letzt_cm) - id(hzg_eimer_fuellrate).state * tage);
+    filters:
+      - delta: 0.05
   - platform: homeassistant
     name: "Außentemperatur"
     entity_id: sensor.tempext
