@@ -53,6 +53,9 @@ substitutions:
   BRENNER_ANSTIEG: "0.8"
   BRENNER_BESTAETIGUNG: "3.0"
   BRENNER_AUS: "0.1"
+  # Überlaufeimer: Störung melden, wenn so lange (min) keine gültige Ultraschall-Messung kam.
+  # 07.12.2026 von 5 auf 20 min: Nacht 06./07.12. 7 Ausfälle von 6-11 min; bei ca. 1,5 cm/Tag unkritisch
+  EIMER_STOERUNG_MIN: "20"
   # Mischer-Aktor: Entität in HA, muss ein Cover mit Position sein (set_cover_position, close_cover, stop_cover, Attribut current_position).
   # Beim Tausch des Aktors nur hier ändern (HA-Automationen und Dashboards, die den Aktor direkt ansprechen, getrennt nachziehen)
   mischer_entity: cover.rollaktor1
@@ -487,6 +490,12 @@ globals:
     restore_value: false
     initial_value: 'false'
 number:
+  # ACHTUNG ESP8266 (restore_from_flash): Werte mit restore_value werden im Flash nacheinander in der Reihenfolge
+  # ihrer Registrierung abgelegt (im Wesentlichen YAML-Reihenfolge über globals, number, select ...).
+  # Neue restore-Werte NUR ANS ENDE anfügen, bestehende nie umsortieren oder entfernen, sonst fallen alle
+  # folgenden beim nächsten Start auf initial_value (passiert 06.12.2026 mit HZG_Eimer_Fuellrate, die deshalb
+  # jetzt oben stehen bleibt). Vor jedem Flash prüfen.
+  # Die initial_value entsprechen seit 07.12.2026 den bewährten Einstellungen, damit ein Rückfall harmlos bleibt.
 
   # Füllrate des Überlaufeimers für die Hochrechnung bei Sensorausfall (Abstandsabnahme in cm pro Tag).
   # Start 06.12.2026 mit 1,5 cm/Tag (gemessen 26.11.-06.12.: Mittel 0,7, zuletzt 1,3 cm/Tag; bewusst etwas hoch = eher zu früh voll)
@@ -508,7 +517,7 @@ number:
     min_value: 0.2
     max_value: 2.0
     step: 0.1
-    initial_value: 1.3
+    initial_value: 0.6
     optimistic: true
     restore_value: true
 
@@ -518,7 +527,7 @@ number:
     min_value: 10.0
     max_value: 30.0
     step: 1.0
-    initial_value: 18.0
+    initial_value: 17.0
     optimistic: true
     restore_value: true
     unit_of_measurement: "°C"
@@ -540,7 +549,7 @@ number:
     min_value: 40.0
     max_value: 90.0
     step: 1.0
-    initial_value: 75.0
+    initial_value: 85.0
     optimistic: true
     restore_value: true
     unit_of_measurement: "°C"
@@ -551,7 +560,7 @@ number:
     min_value: 20.0
     max_value: 60.0
     step: 1.0
-    initial_value: 40.0
+    initial_value: 25.0
     optimistic: true
     restore_value: true
     unit_of_measurement: "°C"
@@ -584,7 +593,7 @@ number:
     min_value: 0.0
     max_value: 60.0
     step: 1.0
-    initial_value: 45.0
+    initial_value: 0.0
     optimistic: true
     restore_value: true
     unit_of_measurement: "%"
@@ -644,7 +653,7 @@ number:
     min_value: 10
     max_value: 240
     step: 10
-    initial_value: 60
+    initial_value: 240
     optimistic: true
     restore_value: true
     unit_of_measurement: "min"
@@ -813,14 +822,15 @@ binary_sensor:
     id: hzg_fenster
     entity_id: binary_sensor.hmip_swdo_0000dbe9a0a37d_state
 
-  # Überlaufeimer: länger als 5 min keine gültige Ultraschall-Messung (einzelne Timeouts ca. 1 min sind normal)
+  # Überlaufeimer: länger als EIMER_STOERUNG_MIN keine gültige Ultraschall-Messung
   - platform: template
     name: "HZG_Eimer_Sensorproblem"
     id: hzg_eimer_sensorproblem
     device_class: problem
     lambda: |-
-      if (id(eimer_letzt_ms) == 0) return millis() > 300000;
-      return (millis() - id(eimer_letzt_ms)) > 300000;
+      const uint32_t grenze = ${EIMER_STOERUNG_MIN} * 60000UL;
+      if (id(eimer_letzt_ms) == 0) return millis() > grenze;
+      return (millis() - id(eimer_letzt_ms)) > grenze;
 
   # Brenner läuft, erkannt aus dem Zulaufanstieg (siehe BRENNER_* unter substitutions)
   - platform: template
