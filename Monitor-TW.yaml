@@ -1638,6 +1638,7 @@ script:
           const float P65_FREI_ANSTIEG = 1.0f;  // K Anstieg des Soll-VL über seinen Tiefstwert für die Freigabe ...
           const float P65_FREI_RL     = 1.0f;   // ... wenn er dann höchstens so weit unter dem RL liegt
           const float P65_FREI_ABK    = 3.0f;   // K RL unter Soll-VL: Freigabe unabhängig vom Anstieg
+          const float P65_RAUM_FREI   = 0.1f;   // K Raum unter Soll: P65-Freigabe (Eintritt nur bei Raum >= Soll)
           const float P55_SPREIZUNG   = 5.0f;   // K ZL-RL, darunter hat der Mischer keine Wirkung
 
           // Priorität des letzten Zyklus: Stopp-/Zu-Befehle nur beim Eintritt in eine Priorität senden, nicht alle 15 s
@@ -1891,13 +1892,21 @@ script:
           // hochzukriechen (dauerte 15-24 min, Vorlauf so lange 2-4 K unter Soll)
           // Im Vorlaufbetrieb ist P65 aus (Soll-VL unter dem RL: der Mischer regelt bis zur Untergrenze pos_min herunter);
           // war P65 aktiv, wird freigegeben (Startsprung auf die Startposition)
+          // Seit 07.12.2026: Eintritt nur, wenn der Raum nicht unter Soll liegt, Freigabe ab P65_RAUM_FREI unter Soll.
+          // Grund: nach jedem Morgen-Boost (RL noch 34-37 °C, Soll-VL 30-34 °C) hielt P65 den Mischer 35-60 min zu
+          // und der Raum fiel wieder 0,3-0,55 K unter Soll. P65 soll einen Wärmeüberschuss abfangen; liegt der Raum
+          // unter Soll, gibt es keinen, dann regelt der Mischer normal herunter. Ohne Raumregelung (Kennlinie,
+          // Fallback) gilt die alte Bedingung.
+          int modus_akt = id(hzg_modus_nr);
+          bool raum_geregelt = (modus_akt != ${ST_KENNLINIE} && modus_akt != ${ST_FALLBACK});
+          bool raum_unter_soll = raum_geregelt && id(hzg_fehler) > 0.0f;
           bool p65_frei = false;
           if (vorlaufbetrieb) {
             if (id(hzg_vl_unerreichbar)) {
               p65_frei = true;
               ESP_LOGI("regelung", "P65: Vorlaufbetrieb -> Regelung frei");
             }
-          } else if (!id(hzg_vl_unerreichbar) && soll_vl < rl - P65_EIN) {
+          } else if (!id(hzg_vl_unerreichbar) && soll_vl < rl - P65_EIN && !raum_unter_soll) {
             id(hzg_vl_unerreichbar) = true;
             id(hzg_vl_unerreichbar_soll) = soll_vl;
             id(hzg_anfahr_zyklen) = 0;
@@ -1910,6 +1919,9 @@ script:
             } else if (soll_vl > rl + P65_FREI_ABK) {
               p65_frei = true;
               ESP_LOGI("regelung", "P65: RL %.1f mehr als 3 K unter Soll-VL %.1f -> Regelung frei", rl, soll_vl);
+            } else if (raum_geregelt && id(hzg_fehler) > P65_RAUM_FREI) {
+              p65_frei = true;
+              ESP_LOGI("regelung", "P65: Raum %.2f K unter Soll -> Regelung frei", id(hzg_fehler));
             }
           }
           if (id(hzg_vl_unerreichbar) && !p65_frei) {
