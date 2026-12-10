@@ -820,9 +820,12 @@ binary_sensor:
   # HZG Fenster Wohnzimmer offen, nur intern, keine neue Entität in HA. Quelle ist die Binärsensor-Gruppe in HA
   # (an, sobald mindestens ein WZ-Fenster offen ist; weitere Fensterkontakte nur dort aufnehmen, Firmware bleibt).
   # Bis 07.12.2026 direkt der Fensterkontakt EGW-FK (binary_sensor.hmip_swdo_0000dbe9a0a37d_state).
+  # Öffnen erst nach 2 min übernehmen (kurzes Öffnen ignorieren), Schließen sofort.
   - platform: homeassistant
     id: hzg_fenster
     entity_id: binary_sensor.heizung_wz_mindestens_ein_fenster_offen
+    filters:
+      - delayed_on: 2min
 
   # Überlaufeimer: länger als EIMER_STOERUNG_MIN keine gültige Ultraschall-Messung
   - platform: template
