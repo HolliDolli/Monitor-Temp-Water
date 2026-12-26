@@ -890,7 +890,8 @@ sensor:
     update_interval: never
     state_class: measurement
   # Überlaufeimer des Ausgleichsbehälters: Abstand Sensor -> Wasseroberfläche (RCW-0001 am Abflussrohr über dem Eimer).
-  # Füllstand = Abstand bei leerem Eimer - aktueller Abstand; Meldung an HA nur bei Änderung ab 5 mm
+  # Meldet die echten Messwerte ungefiltert (nur ohne Echo-Ausfälle), an HA nur bei Änderung ab 5 mm. Der Füllstand in HA
+  # nutzt dagegen den geglätteten Wert HZG_Eimer_Abstand_geschaetzt
   - platform: ultrasonic
     name: "Ultraschall Abstand"
     id: ultraschall_abstand
@@ -901,9 +902,7 @@ sensor:
     device_class: distance 
     state_class: measurement
     filters:
-      - median:
-          window_size: 5
-          send_every: 1
+      - filter_out: nan
       - delta: 0.005
     # Rohwert jeder Messung (auch unveränderte, die der delta-Filter nicht weitergibt); NaN = kein Echo (Timeout)
     on_raw_value:
@@ -914,7 +913,10 @@ sensor:
           }
       - component.update: hzg_eimer_abstand_geschaetzt
 
-  # Überlaufeimer: Abstand gemessen bzw. bei Sensorausfall hochgerechnet (letzter gültiger Wert - Füllrate x Zeit), in cm
+  # Überlaufeimer: Abstand gemessen bzw. bei Sensorausfall hochgerechnet (letzter gültiger Wert - Füllrate x Zeit), in cm.
+  # Füllstand in HA = Abstand bei leerem Eimer - dieser Wert.
+  # Median über ca. 30 min (2 Werte pro Minute: eigenes Intervall + jede Messung), weil die Messung bei Zulauf und teils noch
+  # Stunden danach um 1-2 cm springt. Glättung hier statt in HA: HA bekommt nur Änderungen und kann darüber keinen Median bilden
   - platform: template
     name: "HZG_Eimer_Abstand_geschaetzt"
     id: hzg_eimer_abstand_geschaetzt
@@ -928,6 +930,9 @@ sensor:
       float tage = (millis() - id(eimer_letzt_ms)) / 86400000.0f;
       return max(0.0f, id(eimer_letzt_cm) - id(hzg_eimer_fuellrate).state * tage);
     filters:
+      - median:
+          window_size: 61
+          send_every: 1
       - delta: 0.05
   - platform: homeassistant
     name: "Außentemperatur"
