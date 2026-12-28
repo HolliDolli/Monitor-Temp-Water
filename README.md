@@ -13,7 +13,6 @@ Der Mischer wird nicht direkt geschaltet, sondern über ein Cover in Home Assist
 | `Monitor-TW.yaml` | **aktuelle Konfiguration** |
 | `Heizung.fzz` | Lochrasterplatine (Fritzing) |
 | `US-Sensor-Traeger*` | Halter für den Ultraschallsensor (FreeCAD, STL, G-Code) |
-| `Heizungsregelung-monitor-tw-Regelungslogik.pdf` | Regelungslogik, Stand 29.10.2026, **teilweise überholt** (maßgeblich ist die YAML) |
 | `Monitor-TW-old20261023.yaml` | alte Fassung vor der Raumregelung |
 | `Blink.yaml`, `Test-DS.yaml`, `test1.yaml`, `testultra.yml` | Testprogramme |
 
